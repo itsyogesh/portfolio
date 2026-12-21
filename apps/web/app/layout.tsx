@@ -3,6 +3,7 @@ import { BaseProvider } from '@packages/base';
 import { fonts } from '@packages/base/lib/fonts';
 import { cn } from '@packages/base/lib/utils';
 import { JsonLd, type WithContext, type WebSite } from '@packages/seo/json-ld';
+import { Analytics } from '@vercel/analytics/next';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { Footer } from './components/footer';
@@ -71,6 +72,7 @@ const RootLayout = async ({ children }: { children: ReactNode }) => {
           <main className="flex-1">{children}</main>
           <Footer />
         </BaseProvider>
+        <Analytics />
       </body>
     </html>
   );

@@ -55,6 +55,7 @@ export default async function Image() {
       >
         {avatarSrc ? (
           <img
+            alt=""
             src={avatarSrc}
             width={128}
             height={128}
@@ -123,6 +124,7 @@ export default async function Image() {
             }}
           >
             <svg
+              aria-hidden="true"
               width="18"
               height="18"
               viewBox="0 0 24 24"

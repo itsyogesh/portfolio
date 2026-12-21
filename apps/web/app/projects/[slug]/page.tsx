@@ -190,7 +190,7 @@ const ProjectPage = async ({ params }: Props) => {
           <div className="space-y-1">
             {products.map((product) => {
               const row = (
-                <div className="flex items-start gap-3.5 py-4">
+                <div key={product.name} className="flex items-start gap-3.5 py-4">
                   {product.icon ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
