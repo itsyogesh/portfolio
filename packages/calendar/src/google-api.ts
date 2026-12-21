@@ -107,8 +107,9 @@ export async function listAllEvents(
     timeMax?: string;
     syncToken?: string;
   } = {}
-): Promise<{ events: GoogleEvent[]; nextSyncToken?: string }> {
+): Promise<{ events: GoogleEvent[]; nextSyncToken?: string; timeZone?: string }> {
   const allEvents: GoogleEvent[] = [];
+  let timeZone: string | undefined;
   let pageToken: string | undefined;
   let nextSyncToken: string | undefined;
 
@@ -118,13 +119,14 @@ export async function listAllEvents(
       pageToken,
     });
     allEvents.push(...(response.items || []));
+    timeZone ??= response.timeZone;
     pageToken = response.nextPageToken;
     if (!pageToken) {
       nextSyncToken = response.nextSyncToken;
     }
   } while (pageToken);
 
-  return { events: allEvents, nextSyncToken };
+  return { events: allEvents, nextSyncToken, timeZone };
 }
 
 /**

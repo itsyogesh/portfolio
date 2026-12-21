@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { format, addDays, isBefore, startOfDay } from 'date-fns';
 
 interface EventType {
@@ -25,7 +25,7 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
   const [slots, setSlots] = useState<Slot[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null);
-  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const attempt = useRef<{ payload: string; key: string } | null>(null);
   const [step, setStep] = useState<'date' | 'form'>('date');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,26 +40,30 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
   useEffect(() => {
     if (!selectedDate) return;
 
+    const controller = new AbortController();
+    const { signal } = controller;
     const fetchSlots = async () => {
+      setError(null);
       setLoadingSlots(true);
       setSlots([]);
       setSelectedSlot(null);
       try {
         const dateStr = format(selectedDate, 'yyyy-MM-dd');
         const res = await fetch(
-          `/api/schedule/${eventType.slug}/slots?date=${dateStr}&timezone=${encodeURIComponent(timezone)}`
+          `/api/schedule/${eventType.slug}/slots?date=${dateStr}&timezone=${encodeURIComponent(timezone)}`,
+          { signal }
         );
-        if (res.ok) {
-          const data = await res.json();
-          setSlots(data.slots || []);
-        }
+        if (!res.ok) throw new Error('Slot lookup failed');
+        const data = await res.json();
+        if (!signal.aborted) setSlots(data.slots || []);
       } catch {
-        setError('Failed to load available times');
+        if (!signal.aborted) setError('Failed to load available times. Select the date to retry.');
       } finally {
-        setLoadingSlots(false);
+        if (!signal.aborted) setLoadingSlots(false);
       }
     };
     fetchSlots();
+    return () => controller.abort();
   }, [selectedDate, eventType.slug, timezone]);
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -70,24 +74,31 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
     setError(null);
 
     const formData = new FormData(e.currentTarget);
+    const details = {
+      bookerName: formData.get('name'),
+      bookerEmail: formData.get('email'),
+      bookerTimezone: timezone,
+      startTime: selectedSlot.startTime,
+      notes: formData.get('notes') || undefined,
+    };
+    const payload = JSON.stringify(details);
+    if (attempt.current?.payload !== payload) {
+      attempt.current = { payload, key: crypto.randomUUID() };
+    }
 
     try {
       const res = await fetch(`/api/schedule/${eventType.slug}/book`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bookerName: formData.get('name'),
-          bookerEmail: formData.get('email'),
-          bookerTimezone: timezone,
-          startTime: selectedSlot.startTime,
-          notes: formData.get('notes') || undefined,
-          idempotencyKey,
-        }),
+        body: JSON.stringify({ ...details, idempotencyKey: attempt.current.key }),
       });
 
-      if (!res.ok) {
-        const data = await res.json();
-        setError(data.error || 'Booking failed');
+      const data = await res.json();
+      if (!res.ok || data.status !== 'confirmed') {
+        if (data.status === 'cancelled') attempt.current = null;
+        setError(data.status === 'pending'
+          ? 'Your booking is still processing. Try again shortly to check its status.'
+          : data.error || 'Booking failed');
         return;
       }
 
@@ -130,7 +141,8 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
       <div>
         <button
           type="button"
-          onClick={() => setStep('date')}
+          disabled={submitting}
+          onClick={() => { setError(null); setStep('date'); }}
           className="text-sm text-muted-foreground hover:text-foreground mb-6 flex items-center gap-1"
         >
           &larr; Back
@@ -280,7 +292,7 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
                   key={key}
                   type="button"
                   disabled={isDisabled}
-                  onClick={() => setSelectedDate(day)}
+                  onClick={() => setSelectedDate(new Date(day))}
                   className={`
                     rounded-md p-2 text-sm text-center transition-colors
                     ${isDisabled ? 'text-muted-foreground/40 cursor-not-allowed' : 'hover:bg-muted cursor-pointer'}
@@ -306,7 +318,7 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
             <p className="text-sm text-muted-foreground">Loading times...</p>
           )}
 
-          {selectedDate && !loadingSlots && slots.length === 0 && (
+          {selectedDate && !loadingSlots && !error && slots.length === 0 && (
             <p className="text-sm text-muted-foreground">
               No available times on this date.
             </p>
@@ -325,7 +337,6 @@ export function BookingClient({ eventType }: { eventType: EventType }) {
                     type="button"
                     onClick={() => {
                       setSelectedSlot(slot);
-                      setIdempotencyKey(crypto.randomUUID());
                       setStep('form');
                     }}
                     className={`

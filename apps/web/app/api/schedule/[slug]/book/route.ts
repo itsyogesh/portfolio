@@ -103,31 +103,47 @@ export async function POST(
       );
     }
 
-    const existing = await database.booking.findUnique({
+    const start = new Date(startTime);
+    const findAttempt = () => database.booking.findUnique({
       where: { idempotencyKey },
       select: {
         id: true,
         eventTypeId: true,
+        bookerEmail: true,
+        bookerName: true,
+        bookerTimezone: true,
+        notes: true,
         status: true,
         startTime: true,
         endTime: true,
       },
     });
-    if (existing) {
-      if (existing.eventTypeId !== eventType.id) {
+    const replay = (existing: NonNullable<Awaited<ReturnType<typeof findAttempt>>>) => {
+      if (
+        existing.eventTypeId !== eventType.id ||
+        existing.startTime.getTime() !== start.getTime() ||
+        existing.bookerEmail !== bookerEmail ||
+        existing.bookerName !== bookerName ||
+        existing.bookerTimezone !== bookerTimezone ||
+        existing.notes !== (notes || null)
+      ) {
         return NextResponse.json(
           { error: 'Idempotency key is already in use' },
           { status: 409 }
         );
       }
       if (existing.status === 'confirmed' || existing.status === 'pending') {
-        return NextResponse.json(publicBooking(existing));
+        return NextResponse.json(publicBooking(existing), {
+          status: existing.status === 'pending' ? 202 : 200,
+        });
       }
       return NextResponse.json(
-        { error: 'Previous booking was cancelled. Please try again.' },
+        { status: 'cancelled', error: 'Previous booking was cancelled. Please try again.' },
         { status: 409 }
       );
-    }
+    };
+    const existing = await findAttempt();
+    if (existing) return replay(existing);
 
     const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MS);
     const [emailBookingCount, globalBookingCount] = await Promise.all([
@@ -143,7 +159,6 @@ export async function POST(
       return rateLimitResponse();
     }
 
-    const start = new Date(startTime);
     const end = new Date(
       start.getTime() + eventType.durationMinutes * 60 * 1000
     );
@@ -165,6 +180,8 @@ export async function POST(
     );
 
     if (!slotAvailable) {
+      const concurrent = await findAttempt();
+      if (concurrent) return replay(concurrent);
       return NextResponse.json(
         { error: 'This time slot is no longer available' },
         { status: 409 }
@@ -188,6 +205,8 @@ export async function POST(
         },
       });
     } catch (error: unknown) {
+      const concurrent = await findAttempt();
+      if (concurrent) return replay(concurrent);
       const message = error instanceof Error ? error.message : '';
       if (
         message.includes('no_overlapping_bookings') ||
@@ -204,6 +223,7 @@ export async function POST(
 
     let confirmedBooking: Booking;
     if (eventType.targetCalendar) {
+      let googleEventId: string;
       try {
         const accessToken = await getValidAccessToken(
           eventType.targetCalendar.googleAccountId
@@ -227,10 +247,7 @@ export async function POST(
           'all'
         );
 
-        confirmedBooking = await database.booking.update({
-          where: { id: reservation.id },
-          data: { status: 'confirmed', googleEventId: googleEvent.id },
-        });
+        googleEventId = googleEvent.id;
       } catch (error) {
         console.error('Google Calendar creation failed:', error);
         await database.booking.update({
@@ -241,10 +258,15 @@ export async function POST(
           },
         });
         return NextResponse.json(
-          { error: 'Failed to create calendar event. Please try again.' },
+          { status: 'cancelled', error: 'Failed to create calendar event. Please try again.' },
           { status: 502 }
         );
       }
+      // A database error after Google accepted the invite must not release the slot.
+      confirmedBooking = await database.booking.update({
+        where: { id: reservation.id },
+        data: { status: 'confirmed', googleEventId },
+      });
     } else {
       confirmedBooking = await database.booking.update({
         where: { id: reservation.id },

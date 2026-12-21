@@ -1,5 +1,7 @@
 'use client';
 
+import { includesDay } from '@packages/calendar/src/dates';
+
 import {
   startOfWeek,
   endOfWeek,
@@ -45,13 +47,7 @@ export function WeekView({
 
   const getAllDayEvents = (day: Date) =>
     events.filter((e) => {
-      if (!e.isAllDay) return false;
-      // All-day events use exclusive end date — half-open [start, end)
-      const start = parseISO(e.startTime);
-      const end = parseISO(e.endTime);
-      const dayStart = startOfDay(day);
-      const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-      return start < dayEnd && end > dayStart;
+      return e.isAllDay && includesDay(e, format(day, 'yyyy-MM-dd'));
     });
 
   const getEventPosition = (event: CalendarEventSerialized, day: Date) => {

@@ -1,5 +1,6 @@
 'use client';
 
+import { shiftDate } from '@packages/calendar/src/dates';
 import { useState } from 'react';
 import { format } from 'date-fns';
 import { X } from 'lucide-react';
@@ -39,26 +40,15 @@ export function EventFormDialog({
   const [description, setDescription] = useState(event?.description || '');
   const [location, setLocation] = useState(event?.location || '');
   const [isAllDay, setIsAllDay] = useState(event?.isAllDay || false);
-  const [startDate, setStartDate] = useState(
-    event
-      ? format(new Date(event.startTime), "yyyy-MM-dd'T'HH:mm")
-      : defaultDate
-        ? format(defaultDate, "yyyy-MM-dd'T'09:00")
-        : format(new Date(), "yyyy-MM-dd'T'09:00")
-  );
+  const [startDate, setStartDate] = useState(() => {
+    if (event?.isAllDay) return `${event.startTime.slice(0, 10)}T09:00`;
+    if (event) return format(new Date(event.startTime), "yyyy-MM-dd'T'HH:mm");
+    return format(defaultDate ?? new Date(), "yyyy-MM-dd'T'09:00");
+  });
   const [endDate, setEndDate] = useState(() => {
-    if (event) {
-      const end = new Date(event.endTime);
-      // Google stores all-day event end dates as exclusive (a one-day event on
-      // March 10 has end=March 11). Subtract a day so the form shows the
-      // inclusive end date the user expects.
-      if (event.isAllDay) {
-        end.setDate(end.getDate() - 1);
-      }
-      return format(end, "yyyy-MM-dd'T'HH:mm");
-    }
-    if (defaultDate) return format(defaultDate, "yyyy-MM-dd'T'10:00");
-    return format(new Date(), "yyyy-MM-dd'T'10:00");
+    if (event?.isAllDay) return `${shiftDate(event.endTime, -1)}T10:00`;
+    if (event) return format(new Date(event.endTime), "yyyy-MM-dd'T'HH:mm");
+    return format(defaultDate ?? new Date(), "yyyy-MM-dd'T'10:00");
   });
   const [calendarId, setCalendarId] = useState(
     event?.calendarId || defaultCalendar?.id || ''
@@ -83,8 +73,8 @@ export function EventFormDialog({
         summary: summary.trim(),
         description: description.trim() || undefined,
         location: location.trim() || undefined,
-        startTime: new Date(startDate).toISOString(),
-        endTime: new Date(endDate).toISOString(),
+        startTime: isAllDay ? startDate.slice(0, 10) : new Date(startDate).toISOString(),
+        endTime: isAllDay ? endDate.slice(0, 10) : new Date(endDate).toISOString(),
         isAllDay,
         calendarId,
       };
@@ -167,7 +157,8 @@ export function EventFormDialog({
                 id="start"
                 type={isAllDay ? 'date' : 'datetime-local'}
                 value={isAllDay ? startDate.split('T')[0] : startDate}
-                onChange={(e) => setStartDate(e.target.value)}
+                required
+                onChange={(e) => setStartDate(isAllDay && e.target.value ? `${e.target.value}T09:00` : e.target.value)}
                 className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
               />
             </div>
@@ -182,7 +173,8 @@ export function EventFormDialog({
                 id="end"
                 type={isAllDay ? 'date' : 'datetime-local'}
                 value={isAllDay ? endDate.split('T')[0] : endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                required
+                onChange={(e) => setEndDate(isAllDay && e.target.value ? `${e.target.value}T10:00` : e.target.value)}
                 className="w-full rounded-md border border-border bg-background px-2 py-1.5 text-sm"
               />
             </div>

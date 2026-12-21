@@ -1,3 +1,4 @@
+import { shiftDate } from '@packages/calendar/src/dates';
 import { database } from '@packages/db';
 import {
   getValidAccessToken,
@@ -68,9 +69,7 @@ export async function PATCH(
     if (body.endTime !== undefined) {
       if (body.isAllDay) {
         // Google all-day events use exclusive end date (+1 day)
-        const d = new Date(body.endTime.split('T')[0]);
-        d.setDate(d.getDate() + 1);
-        updateData.end = { date: d.toISOString().split('T')[0] };
+        updateData.end = { date: shiftDate(body.endTime, 1) };
       } else {
         updateData.end = { dateTime: body.endTime };
       }

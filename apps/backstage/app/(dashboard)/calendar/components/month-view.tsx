@@ -1,5 +1,7 @@
 'use client';
 
+import { includesDay } from '@packages/calendar/src/dates';
+
 import {
   startOfMonth,
   endOfMonth,
@@ -9,7 +11,6 @@ import {
   isSameMonth,
   isSameDay,
   isToday,
-  startOfDay,
   format,
   parseISO,
 } from 'date-fns';
@@ -37,14 +38,9 @@ export function MonthView({
 
   const getEventsForDay = (day: Date) =>
     events.filter((e) => {
+      if (e.isAllDay) return includesDay(e, format(day, 'yyyy-MM-dd'));
       const start = parseISO(e.startTime);
       const end = parseISO(e.endTime);
-      if (e.isAllDay) {
-        // All-day events use exclusive end date from Google — half-open [start, end)
-        const dayStart = startOfDay(day);
-        const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-        return start < dayEnd && end > dayStart;
-      }
       // Timed events: spans this day
       return (
         isSameDay(start, day) ||
