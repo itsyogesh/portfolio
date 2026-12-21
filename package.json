@@ -8,6 +8,7 @@
     "dev:web": "turbo dev --filter=web",
     "dev:backstage": "turbo dev --filter=backstage",
     "lint": "biome lint .",
+    "test:calendar": "node --conditions=react-server --import tsx --test tests/calendar.test.cjs",
     "typecheck": "turbo typecheck --filter=web --filter=backstage --filter=@packages/*",
     "format:check": "biome format .",
     "format": "biome format --write .",

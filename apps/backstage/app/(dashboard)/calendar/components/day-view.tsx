@@ -1,5 +1,7 @@
 'use client';
 
+import { includesDay } from '@packages/calendar/src/dates';
+
 import {
   format,
   isSameDay,
@@ -35,13 +37,7 @@ export function DayView({
   });
 
   const allDayEvents = events.filter((e) => {
-    if (!e.isAllDay) return false;
-    // All-day events use exclusive end date — half-open [start, end)
-    const start = parseISO(e.startTime);
-    const end = parseISO(e.endTime);
-    const dayStart = startOfDay(currentDate);
-    const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-    return start < dayEnd && end > dayStart;
+    return e.isAllDay && includesDay(e, format(currentDate, 'yyyy-MM-dd'));
   });
 
   const getEventPosition = (event: CalendarEventSerialized) => {

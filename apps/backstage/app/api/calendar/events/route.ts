@@ -1,3 +1,4 @@
+import { shiftDate } from '@packages/calendar/src/dates';
 import { database } from '@packages/db';
 import { getValidAccessToken, createEvent as googleCreateEvent } from '@packages/calendar';
 import { type NextRequest, NextResponse } from 'next/server';
@@ -65,20 +66,13 @@ export async function POST(request: NextRequest) {
     const accessToken = await getValidAccessToken(calendar.googleAccountId);
 
     // Google all-day events use exclusive end date (June 15 → end = "2025-06-16")
-    const allDayEndDate = (() => {
-      if (!isAllDay) return '';
-      const d = new Date(endTime.split('T')[0]);
-      d.setDate(d.getDate() + 1);
-      return d.toISOString().split('T')[0];
-    })();
-
     const eventData = isAllDay
       ? {
           summary,
           description,
           location,
           start: { date: startTime.split('T')[0] },
-          end: { date: allDayEndDate },
+          end: { date: shiftDate(endTime, 1) },
         }
       : {
           summary,

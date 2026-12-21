@@ -1,4 +1,5 @@
 import { database } from '@packages/db';
+import { shiftDate } from './dates';
 import { listAllEvents } from './google-api';
 import { getValidAccessToken } from './token-manager';
 import type { AvailabilitySchedule, AvailableSlot, TimeSlot } from './types';
@@ -15,30 +16,33 @@ import type { AvailabilitySchedule, AvailableSlot, TimeSlot } from './types';
 export async function getAvailableSlots(
   eventTypeId: string,
   date: string, // YYYY-MM-DD in booker's local timezone
-  bookerTimezone: string
+  bookerTimezone: string,
 ): Promise<AvailableSlot[]> {
   const eventType = await database.eventType.findUniqueOrThrow({
     where: { id: eventTypeId },
     include: {
       checkCalendars: {
         include: {
-          calendar: { include: { googleAccount: true } },
+          calendar: {
+            select: { googleCalendarId: true, googleAccountId: true },
+          },
         },
       },
     },
   });
 
-  if (!eventType.isActive) return [];
+  if (!eventType.isActive || eventType.durationMinutes <= 0) return [];
 
-  const availability = eventType.availability as unknown as AvailabilitySchedule;
+  const availability =
+    eventType.availability as unknown as AvailabilitySchedule;
   const tz = eventType.timezone;
 
   // Convert the booker's selected day boundaries to UTC
   const bookerDayStartUTC = parseTimeInTimezone(date, '00:00', bookerTimezone);
   const bookerDayEndUTC = parseTimeInTimezone(
-    nextDateStr(date),
+    shiftDate(date, 1),
     '00:00',
-    bookerTimezone
+    bookerTimezone,
   );
 
   // Determine which host-timezone day(s) the booker's day spans.
@@ -47,17 +51,17 @@ export async function getAvailableSlots(
   const hostDays = getHostDaysCoveredByBookerDay(
     bookerDayStartUTC,
     bookerDayEndUTC,
-    tz
+    tz,
   );
 
   // Generate candidate slots for every host day that overlaps
   let candidates: AvailableSlot[] = [];
   for (const hostDate of hostDays) {
-    const dayOfWeek = getDayOfWeekInTimezone(hostDate, tz);
+    const dayOfWeek = new Date(hostDate).getUTCDay();
     const daySlots = availability[dayOfWeek];
     if (!daySlots || daySlots.length === 0) continue;
     candidates = candidates.concat(
-      generateCandidateSlots(hostDate, daySlots, eventType.durationMinutes, tz)
+      generateCandidateSlots(hostDate, daySlots, eventType.durationMinutes, tz),
     );
   }
 
@@ -83,21 +87,33 @@ export async function getAvailableSlots(
 
   if (filtered.length === 0) return [];
 
-  // Fetch busy times — use the booker's full day window (already in UTC)
-  const dayStartISO = bookerDayStartUTC.toISOString();
-  const dayEndISO = bookerDayEndUTC.toISOString();
+  // A late meeting or its buffers can overlap a busy interval on another day.
+  const bufferBeforeMs = eventType.bufferBefore * 60 * 1000;
+  const bufferAfterMs = eventType.bufferAfter * 60 * 1000;
+  const dayStartISO = new Date(
+    bookerDayStartUTC.getTime() - bufferBeforeMs,
+  ).toISOString();
+  const dayEndISO = new Date(
+    bookerDayEndUTC.getTime() +
+      eventType.durationMinutes * 60 * 1000 +
+      bufferAfterMs,
+  ).toISOString();
 
   const busyTimes = await fetchBusyTimes(
     eventType.checkCalendars,
     dayStartISO,
     dayEndISO,
-    tz
   );
 
   // Also check existing bookings — use overlapping range check, not fully-contained
   const existingBookings = await database.booking.findMany({
     where: {
-      eventTypeId,
+      OR: [
+        { eventTypeId },
+        ...(eventType.targetCalendarId
+          ? [{ targetCalendarId: eventType.targetCalendarId }]
+          : []),
+      ],
       status: { in: ['pending', 'confirmed'] },
       startTime: { lt: new Date(dayEndISO) },
       endTime: { gt: new Date(dayStartISO) },
@@ -113,10 +129,6 @@ export async function getAvailableSlots(
     })),
   ];
 
-  // Subtract busy times (including buffer) from candidates
-  const bufferBeforeMs = eventType.bufferBefore * 60 * 1000;
-  const bufferAfterMs = eventType.bufferAfter * 60 * 1000;
-
   return filtered.filter((slot) => {
     const slotStart = new Date(slot.startTime).getTime() - bufferBeforeMs;
     const slotEnd = new Date(slot.endTime).getTime() + bufferAfterMs;
@@ -130,75 +142,32 @@ export async function getAvailableSlots(
   });
 }
 
-/**
- * Given a YYYY-MM-DD string, return the next day as YYYY-MM-DD.
- */
-function nextDateStr(dateStr: string): string {
-  const [year, month, day] = dateStr.split('-').map(Number);
-  const next = new Date(year, month - 1, day + 1);
-  return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
-}
-
-/**
- * Determine which host-timezone calendar days are covered by a UTC window.
- * Returns an array of YYYY-MM-DD strings in the host timezone.
- */
 function getHostDaysCoveredByBookerDay(
-  windowStartUTC: Date,
-  windowEndUTC: Date,
-  hostTimezone: string
+  start: Date,
+  end: Date,
+  timeZone: string,
 ): string[] {
-  const days: string[] = [];
   const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone: hostTimezone,
+    timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
   });
-
-  // Check each hour of the window to find all host days covered
-  let current = windowStartUTC.getTime();
-  const end = windowEndUTC.getTime();
-  while (current < end) {
-    const dateStr = formatter.format(new Date(current));
-    if (!days.includes(dateStr)) {
-      days.push(dateStr);
-    }
-    current += 3600_000; // advance 1 hour
+  const first = formatter.format(start);
+  const last = formatter.format(end.getTime() - 1);
+  const days = [first];
+  for (let day = first; day < last; ) {
+    day = shiftDate(day, 1);
+    days.push(day);
   }
-  // Also check the end boundary minus 1ms
-  const endDateStr = formatter.format(new Date(end - 1));
-  if (!days.includes(endDateStr)) {
-    days.push(endDateStr);
-  }
-
   return days;
-}
-
-function getDayOfWeekInTimezone(dateStr: string, timezone: string): number {
-  const date = new Date(`${dateStr}T12:00:00`);
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    weekday: 'short',
-  });
-  const dayName = formatter.format(date);
-  const dayMap: Record<string, number> = {
-    Sun: 0,
-    Mon: 1,
-    Tue: 2,
-    Wed: 3,
-    Thu: 4,
-    Fri: 5,
-    Sat: 6,
-  };
-  return dayMap[dayName] ?? 0;
 }
 
 function generateCandidateSlots(
   date: string,
   daySlots: TimeSlot[],
   durationMinutes: number,
-  timezone: string
+  timezone: string,
 ): AvailableSlot[] {
   const candidates: AvailableSlot[] = [];
   const durationMs = durationMinutes * 60 * 1000;
@@ -236,7 +205,7 @@ function generateCandidateSlots(
 function parseTimeInTimezone(
   date: string,
   time: string,
-  timezone: string
+  timezone: string,
 ): Date {
   const [year, month, day] = date.split('-').map(Number);
   const [hour, minute] = time.split(':').map(Number);
@@ -286,7 +255,7 @@ function getTimezoneOffsetMs(utcMs: number, timezone: string): number {
     get('day'),
     localHour,
     get('minute'),
-    get('second')
+    get('second'),
   );
 
   return localAsUtcMs - utcMs;
@@ -300,73 +269,50 @@ interface BusyTime {
 async function fetchBusyTimes(
   checkCalendars: Array<{
     calendar: {
-      id: string;
       googleCalendarId: string;
       googleAccountId: string;
-      googleAccount: { id: string; status: string };
     };
   }>,
   timeMin: string,
   timeMax: string,
-  eventTimezone: string
 ): Promise<BusyTime[]> {
   const busyTimes: BusyTime[] = [];
 
   // Group calendars by account to reuse access tokens
-  const byAccount = new Map<
-    string,
-    Array<{ calendarId: string; googleCalendarId: string }>
-  >();
-  for (const link of checkCalendars) {
-    if (link.calendar.googleAccount.status !== 'active') continue;
-    const accountId = link.calendar.googleAccountId;
-    const accountCalendars = byAccount.get(accountId) || [];
-    accountCalendars.push({
-      calendarId: link.calendar.id,
-      googleCalendarId: link.calendar.googleCalendarId,
-    });
-    byAccount.set(accountId, accountCalendars);
+  const byAccount = new Map<string, string[]>();
+  for (const { calendar } of checkCalendars) {
+    const accountId = calendar.googleAccountId;
+    const calendars = byAccount.get(accountId) || [];
+    calendars.push(calendar.googleCalendarId);
+    byAccount.set(accountId, calendars);
   }
 
+  // A failed check must not make an occupied calendar appear free.
   for (const [accountId, calendars] of byAccount) {
-    try {
-      const accessToken = await getValidAccessToken(accountId);
-      for (const cal of calendars) {
-        try {
-          const { events } = await listAllEvents(
-            accessToken,
-            cal.googleCalendarId,
-            { timeMin, timeMax }
-          );
-          for (const event of events) {
-            if (event.status === 'cancelled') continue;
-
-            let start: string;
-            let end: string;
-
-            if (event.start.dateTime && event.end.dateTime) {
-              // Timed event — already has timezone offset
-              start = event.start.dateTime;
-              end = event.end.dateTime;
-            } else if (event.start.date && event.end.date) {
-              // All-day event — Google uses floating dates (YYYY-MM-DD).
-              // Convert to midnight in the calendar's timezone, not UTC,
-              // so the busy window aligns with the correct local day.
-              const calTz = event.start.timeZone || eventTimezone;
-              start = parseTimeInTimezone(event.start.date, '00:00', calTz).toISOString();
-              end = parseTimeInTimezone(event.end.date, '00:00', calTz).toISOString();
-            } else {
-              continue;
-            }
-
-            busyTimes.push({ start, end });
-          }
-        } catch {
-          // Skip individual calendar errors — availability is best-effort
+    const token = await getValidAccessToken(accountId);
+    for (const calendar of calendars) {
+      const { events, timeZone } = await listAllEvents(token, calendar, {
+        timeMin,
+        timeMax,
+      });
+      for (const event of events) {
+        if (
+          event.status === 'cancelled' ||
+          event.transparency === 'transparent'
+        )
+          continue;
+        const { start, end } = event;
+        if (start.dateTime && end.dateTime) {
+          busyTimes.push({ start: start.dateTime, end: end.dateTime });
+        } else if (start.date && end.date) {
+          const zone = start.timeZone || timeZone;
+          if (!zone) throw new Error('Missing all-day calendar timezone');
+          busyTimes.push({
+            start: parseTimeInTimezone(start.date, '00:00', zone).toISOString(),
+            end: parseTimeInTimezone(end.date, '00:00', zone).toISOString(),
+          });
         }
       }
-    } catch {
-      // Skip account-level errors (revoked, etc.)
     }
   }
 

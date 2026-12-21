@@ -66,6 +66,7 @@ export interface GoogleCalendarListEntry {
 }
 
 export interface GoogleEvent {
+  transparency?: 'opaque' | 'transparent';
   id: string;
   summary?: string;
   description?: string;
@@ -80,6 +81,7 @@ export interface GoogleEvent {
 }
 
 export interface GoogleEventListResponse {
+  timeZone?: string;
   items: GoogleEvent[];
   nextSyncToken?: string;
   nextPageToken?: string;
